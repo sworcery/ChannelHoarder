@@ -5,6 +5,11 @@ All notable changes to ChannelHoarder will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.2] - unreleased
+
+### Fixed
+- YouTube downloads failing with "Format unavailable" ("Requested format is not available") for every video since November 23-24. A YouTube player change broke how yt-dlp solves YouTube's JavaScript challenge, so YouTube offered no usable formats, mostly to installs that use cookies. ChannelHoarder now requires yt-dlp 2026.11.23, which fixes it. After updating, queued videos retry on their own; any that already failed can be retried with "Retry all" on the Failed tab.
+
 ## [2.0.1] - 2026-11-20
 
 ### Fixed
