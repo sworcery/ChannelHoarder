@@ -5,7 +5,7 @@ All notable changes to ChannelHoarder will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.0.3] - unreleased
+## [2.0.3] - 2026-11-29
 
 ### Added
 - **Downloads stop and recover on their own when a site breaks.** If the last 10 downloads from one site all fail within a few hours, across at least three channels, ChannelHoarder pauses downloads from that site only (others keep going). It sends one alert through your notifications and shows it on the Dashboard with a "Try now" button, and the waiting videos say why they wait. Every 30 minutes it checks a few waiting videos and resumes as soon as one works, checking less often if the site keeps failing. It also resumes after a container update brings a newer yt-dlp, or when you press "Try now". Waiting videos keep their retries instead of using them up.

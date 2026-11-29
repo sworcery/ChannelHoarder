@@ -6,7 +6,7 @@ from pathlib import Path
 
 class Settings(BaseSettings):
     APP_NAME: str = "ChannelHoarder"
-    APP_VERSION: str = "2.0.2.1"
+    APP_VERSION: str = "2.0.3"
     DEBUG: bool = False
     LOG_LEVEL: str = "info"
 
