@@ -1,6 +1,12 @@
 import errno
+import re
 from enum import Enum
 from dataclasses import dataclass
+
+
+# Appended to a download's error when it failed with no formats after yt-dlp warned that
+# its YouTube challenge solver failed.
+YTDLP_CHALLENGE_MARKER = "[yt-dlp could not solve YouTube's JavaScript challenge]"
 
 
 class ErrorCode(str, Enum):
@@ -150,12 +156,14 @@ ERROR_CATALOG: dict[ErrorCode, ErrorInfo] = {
     ErrorCode.YTDLP_OUTDATED: ErrorInfo(
         code=ErrorCode.YTDLP_OUTDATED,
         summary="yt-dlp needs updating",
-        explanation="The current version of yt-dlp may be incompatible with the site's latest changes.",
-        suggested_fix="Update the container image; each build ships a current yt-dlp. Sites change often, so updates matter.",
-        retry_strategy="none",
+        explanation="The site changed something this version of yt-dlp can't handle yet, so downloads fail.",
+        suggested_fix="This is not a problem with your settings. yt-dlp usually ships a fix within a day or two. Update the container image to get it (the latest image is rebuilt whenever yt-dlp releases). Waiting videos try again on their own afterwards.",
+        retry_strategy="retry",
         severity="error",
         label="yt-dlp out of date",
-        tip="{site} needs a newer yt-dlp than the one bundled. Update the container image, then retry.",
+        tip="{site} changed something this version of yt-dlp can't handle yet. yt-dlp usually ships a fix within a day or two; update the container to get it, and waiting videos resume on their own.",
+        failed_tip="{site} changed something this version of yt-dlp can't handle yet. yt-dlp usually ships a fix within a day or two; update the container, then use Retry all.",
+        failed_fix="Update the container image (yt-dlp usually fixes this within a day or two), then use Retry all.",
     ),
     ErrorCode.FFMPEG_ERROR: ErrorInfo(
         code=ErrorCode.FFMPEG_ERROR,
@@ -200,7 +208,7 @@ ERROR_CATALOG: dict[ErrorCode, ErrorInfo] = {
         retry_strategy="retry",
         severity="warning",
         label="Format unavailable",
-        tip="{site} offered no usable format. On YouTube, set the player client to Default in Settings > Authentication, then retry.",
+        tip="{site} offered no usable format. On YouTube, set the player client to Default in Settings > Authentication; if every video fails this way, yt-dlp probably needs updating.",
     ),
     ErrorCode.AGE_RESTRICTED: ErrorInfo(
         code=ErrorCode.AGE_RESTRICTED,
@@ -304,10 +312,24 @@ def classify_error(error_str: str, exc: BaseException | None = None) -> ErrorCod
     if "live event" in error_lower or "premieres in" in error_lower or "will begin in" in error_lower:
         return ErrorCode.LIVESTREAM_SCHEDULED
 
+    # yt-dlp's wording for a live page with no stream running: "ERROR: [youtube] <id>: Offline."
+    if re.search(r"\[youtube(?::\w+)?\] [\w-]+: offline\.?\s*$", error_str.strip(), re.IGNORECASE | re.MULTILINE):
+        return ErrorCode.LIVESTREAM_SCHEDULED
+
+    if YTDLP_CHALLENGE_MARKER.lower() in error_lower or "n challenge solving failed" in error_lower:
+        return ErrorCode.YTDLP_OUTDATED
+
     if "members-only" in error_lower or "join this channel" in error_lower:
         return ErrorCode.VIDEO_PRIVATE
 
     if "private video" in error_lower:
+        return ErrorCode.VIDEO_PRIVATE
+
+    # YouTube's age gate and private videos also say "Sign in"; they are about one video,
+    # not expired cookies, so they must not pause the queue or count toward a hold.
+    if "confirm your age" in error_lower:
+        return ErrorCode.AGE_RESTRICTED
+    if "this video is private" in error_lower or "granted access to this video" in error_lower:
         return ErrorCode.VIDEO_PRIVATE
 
     if "sign in" in error_lower or "confirm you're not a bot" in error_lower or "login required" in error_lower:
@@ -337,7 +359,11 @@ def classify_error(error_str: str, exc: BaseException | None = None) -> ErrorCod
     if "download timed out" in error_lower:
         return ErrorCode.PO_TOKEN_FAILURE
 
-    if any(x in error_lower for x in ["connection", "timeout", "dns", "socket", "network", "ssl"]):
+    if any(x in error_lower for x in [
+        "connection", "timeout", "dns", "socket", "network", "ssl",
+        "temporary failure in name resolution", "name or service not known",
+        "getaddrinfo failed", "nodename nor servname",
+    ]):
         return ErrorCode.NETWORK_ERROR
 
     if "ffmpeg" in error_lower or "postprocess" in error_lower or "muxing" in error_lower:

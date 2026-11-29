@@ -111,6 +111,17 @@ function AlertAction({ alert, size }: { alert: DashboardAlert; size?: "sm" | "md
     onError: (e: Error) => toast(e.message, "error"),
   })
 
+  const tryNow = useMutation({
+    mutationFn: () => api.tryPlatformNow(alert.action.target || ""),
+    onSuccess: (r) => {
+      queryClient.invalidateQueries({ queryKey: ["dashboard-alerts"] })
+      queryClient.invalidateQueries({ queryKey: ["download-queue"] })
+      queryClient.invalidateQueries({ queryKey: ["download-held-channels"] })
+      toast(r.message)
+    },
+    onError: (e: Error) => toast(e.message, "error"),
+  })
+
   const { action } = alert
   const go = () => {
     const target = action.target || "/"
@@ -125,8 +136,17 @@ function AlertAction({ alert, size }: { alert: DashboardAlert; size?: "sm" | "md
     <Button
       size={size}
       variant={action.kind === "resume_queue" ? "success" : "outline"}
-      loading={(action.kind === "resume_queue" && resume.isPending) || (action.kind === "scan_all" && scanAll.isPending)}
-      onClick={() => (action.kind === "resume_queue" ? resume.mutate() : action.kind === "scan_all" ? scanAll.mutate() : go())}
+      loading={
+        (action.kind === "resume_queue" && resume.isPending) ||
+        (action.kind === "scan_all" && scanAll.isPending) ||
+        (action.kind === "retry_platform" && tryNow.isPending)
+      }
+      onClick={() =>
+        action.kind === "resume_queue" ? resume.mutate()
+          : action.kind === "scan_all" ? scanAll.mutate()
+          : action.kind === "retry_platform" ? tryNow.mutate()
+          : go()
+      }
     >
       {action.label}
     </Button>

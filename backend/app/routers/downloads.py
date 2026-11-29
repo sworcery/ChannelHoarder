@@ -280,9 +280,34 @@ _HELD_REASONS = (
 @router.get("/held-channels")
 async def get_held_channels(db: AsyncSession = Depends(get_db)):
     """Channels that have waiting queue rows but can't start them now, with the reason."""
+    from app.services import failure_guard
+    from app.utils.platform_utils import get_platform_label
+    held_platforms = await failure_guard.held_platforms(db)
+    platform_held: list[dict] = []
+    if held_platforms:
+        platform_rows = (await db.execute(
+            select(Channel.id, Channel.channel_name, Channel.platform)
+            .where(
+                Channel.platform.in_(held_platforms),
+                Channel.id.in_(
+                    select(Video.channel_id)
+                    .join(DownloadQueue, DownloadQueue.video_id == Video.id)
+                    .where(DownloadQueue.started_at.is_(None))
+                ),
+            )
+            .order_by(Channel.channel_name)
+        )).all()
+        platform_held = [
+            {
+                "id": cid, "name": name,
+                "reason": "downloads are paused after repeated failures",
+                "label": f"Waiting: {get_platform_label(plat)} downloads are paused after repeated failures",
+            }
+            for cid, name, plat in platform_rows
+        ]
     blocked = channel_activity.blocked_channel_ids()
     if not blocked:
-        return []
+        return platform_held
     rows = (await db.execute(
         select(Channel.id, Channel.channel_name)
         .where(
@@ -295,8 +320,11 @@ async def get_held_channels(db: AsyncSession = Depends(get_db)):
         )
         .order_by(Channel.channel_name)
     )).all()
-    held = []
+    held = list(platform_held)
+    already = {h["id"] for h in held}
     for cid, name in rows:
+        if cid in already:
+            continue
         flags = channel_activity.activity(cid)
         reason = next((text for key, text in _HELD_REASONS if flags.get(key)), None)
         if reason:
@@ -341,6 +369,14 @@ async def resume_queue(db: AsyncSession = Depends(get_db)):
     await db.commit()
     logger.info("Download queue RESUMED")
     return {"paused": False, "message": "Queue resumed. Downloads will start within 30 seconds."}
+
+
+@router.post("/platform-hold/{platform}/try-now")
+async def try_platform_now(platform: str):
+    """Lift the hold now and let the dispatcher try. If downloads still fail, the guard
+    holds the platform again after 10 attempts."""
+    from app.services import failure_guard
+    return {"resumed": True, "message": await failure_guard.try_now(platform)}
 
 
 @router.post("/clear-queue", status_code=200)

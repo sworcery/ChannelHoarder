@@ -177,6 +177,30 @@ async def get_alerts(db: AsyncSession = Depends(get_db)):
                               "YouTube cookies are no longer valid, so downloads that need a sign-in will fail. Upload fresh cookies."),
                              "Upload cookies", "link", "/settings?tab=auth"))
 
+    # A platform whose downloads are held because every recent attempt failed
+    from app.services import failure_guard
+    from app.utils.platform_utils import get_platform_label
+    for platform, hold in sorted((await failure_guard.get_holds(db)).items()):
+        name = get_platform_label(platform)
+        try:
+            info = ERROR_CATALOG[ErrorCode(hold.get("code"))]
+            message = f"{info.label}. {info.tip.replace('{site}', name)}"
+        except (ValueError, KeyError):
+            message = "Every recent attempt failed."
+        minutes = int(hold.get("probe_minutes") or failure_guard.PROBE_MINUTES)
+        every = f"{minutes} minutes" if minutes < 60 else f"{minutes // 60} hour{'s' if minutes >= 120 else ''}"
+        message += f" Nothing new starts on {name} until it works again; ChannelHoarder checks every {every}."
+        try:
+            from app.services.ytdlp_updates import newer_ytdlp_available
+            newer = await newer_ytdlp_available()
+        except Exception as e:
+            logger.warning("Could not check for a newer yt-dlp: %s", e)
+            newer = None
+        if newer:
+            message += f" yt-dlp {newer} is out; update the container."
+        alerts.append(_alert(f"downloads_failing:{platform}", "critical", f"{name} downloads stopped",
+                             message, "Try now", "retry_platform", platform))
+
     # PO token server down
     if (settings.POT_SERVER_ENABLED and time.monotonic() - _APP_START >= _POT_GRACE_SECONDS
             and not await _pot_server_healthy()):

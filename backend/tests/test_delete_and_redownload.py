@@ -154,11 +154,11 @@ async def test_retryable_failure_keeps_old_file_and_requeues(monkeypatch, tmp_pa
 
 @pytest.mark.asyncio
 async def test_system_error_does_not_mark_video_as_gone(monkeypatch, tmp_path):
-    # A failure that's about the system (here: yt-dlp out of date), not the video,
+    # A failure that's about the system (here: cookies expired), not the video,
     # must not leave the marker that makes the quality upgrade skip it for good.
     maker, (vid_id, ch_id, q_id), old = await _setup(monkeypatch, tmp_path)
     svc = _service(monkeypatch, succeed=False,
-                   error="ERROR: This version of yt-dlp is outdated, please update")
+                   error="ERROR: Sign in to confirm you're not a bot")
     assert await svc.download_video(vid_id, ch_id, q_id) is False
     v = await _video(maker, vid_id)
     assert v.status == "completed" and v.file_path == str(old)

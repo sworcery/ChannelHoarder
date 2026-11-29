@@ -236,12 +236,14 @@ export const api = {
     ),
   getFailedCounts: () => request<Record<string, number>>("/downloads/failed-counts"),
   getHeldChannels: () =>
-    request<{ id: number; name: string; reason: string }[]>("/downloads/held-channels"),
+    request<{ id: number; name: string; reason: string; label?: string }[]>("/downloads/held-channels"),
   getActiveDownloads: () => request<QueueEntry[]>("/downloads/active"),
   downloadAnyway: (videoId: number) => request<MessageResponse>(`/downloads/download-anyway/${videoId}`, { method: "POST" }),
   getPauseStatus: () => request<{ paused: boolean; reason: string | null }>("/downloads/paused"),
   pauseQueue: () => request<MessageResponse>("/downloads/pause", { method: "POST" }),
   resumeQueue: () => request<MessageResponse>("/downloads/resume", { method: "POST" }),
+  tryPlatformNow: (platform: string) =>
+    request<MessageResponse>(`/downloads/platform-hold/${encodeURIComponent(platform)}/try-now`, { method: "POST" }),
   clearQueue: () => request<MessageResponse>("/downloads/clear-queue", { method: "POST" }),
   moveQueueItemToTop: (queueId: number) =>
     request<MessageResponse>(`/downloads/queue/${queueId}/move-to-top`, { method: "POST" }),

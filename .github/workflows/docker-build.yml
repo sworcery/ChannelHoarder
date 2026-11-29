@@ -4,8 +4,8 @@ on:
   push:
     branches: [main]
   schedule:
-    # Weekly rebuild so the image picks up the latest yt-dlp even without a code push.
-    - cron: '0 6 * * 1'
+    # Daily check: rebuilds only when PyPI has a newer yt-dlp than the published image.
+    - cron: '0 6 * * *'
   workflow_dispatch:
 
 env:
@@ -13,9 +13,39 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  # Scheduled runs only: skip the rebuild when the published image already has the
+  # newest yt-dlp. Any lookup failure falls back to building.
+  check-ytdlp:
+    if: ${{ github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.cmp.outputs.build }}
+    steps:
+      - name: Compare PyPI yt-dlp with the published image
+        id: cmp
+        run: |
+          set +e
+          img=$(echo "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest" | tr '[:upper:]' '[:lower:]')
+          latest=$(curl -fsS --retry 3 https://pypi.org/pypi/yt-dlp/json | python3 -c 'import json,sys; print(json.load(sys.stdin)["info"]["version"])')
+          docker pull -q "$img" > /dev/null 2>&1
+          current=$(docker run --rm --entrypoint cat "$img" /app/ytdlp-version.txt 2>/dev/null | tr -d '[:space:]')
+          if [ -z "$current" ]; then
+            current=$(docker run --rm --entrypoint yt-dlp "$img" --version 2>/dev/null | tr -d '[:space:]')
+          fi
+          # yt-dlp --version zero-pads (2026.12.05) where PyPI doesn't (2026.12.5): compare numerically.
+          same=$(python3 -c 'import sys; n=lambda v: [int(p) if p.isdigit() else p for p in v.split(".")]; print(bool(sys.argv[1]) and n(sys.argv[1]) == n(sys.argv[2]))' "$latest" "$current" 2>/dev/null)
+          echo "PyPI: '$latest'  image: '$current'  same: '$same'"
+          if [ -n "$latest" ] && [ -n "$current" ] && [ "$same" = "True" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
   lint:
     # github.com only: Gitea reads .github/workflows too.
-    if: ${{ github.server_url == 'https://github.com' }}
+    # check-ytdlp is skipped on push/dispatch (run) and on a same-version schedule (don't run).
+    needs: check-ytdlp
+    if: ${{ always() && github.server_url == 'https://github.com' && (needs.check-ytdlp.result == 'skipped' || (needs.check-ytdlp.result == 'success' && needs.check-ytdlp.outputs.build == 'true')) }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -41,8 +71,8 @@ jobs:
         run: cd frontend && npx tsc --noEmit
 
   build-and-push:
-    needs: lint
-    if: ${{ github.server_url == 'https://github.com' }}
+    needs: [check-ytdlp, lint]
+    if: ${{ always() && github.server_url == 'https://github.com' && needs.lint.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -66,7 +96,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # v<version> is a rollback point: tag it only on the first build of each version,
-      # so the weekly yt-dlp rebuild never replaces a released image.
+      # so a scheduled yt-dlp rebuild never replaces a released image.
       - name: Version tag
         id: ver
         run: |

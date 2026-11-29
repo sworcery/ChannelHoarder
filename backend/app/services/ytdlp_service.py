@@ -14,6 +14,7 @@ import yt_dlp
 
 from app.config import settings
 from app.services import rumble_fallback
+from app.utils.error_codes import YTDLP_CHALLENGE_MARKER
 
 logger = logging.getLogger(__name__)
 
@@ -162,6 +163,35 @@ class _ErrorCapture:
     def error(self, msg):
         logger.warning("yt-dlp: %s", msg)
         self.errors.append(str(msg))
+
+
+_CHALLENGE_WARNING_MARKERS = ("n challenge solving failed", "error solving n challenge")
+_NO_FORMAT_MARKERS = ("requested format is not available", "no video formats found", "only images are available")
+
+
+class _DownloadLogCapture(_ErrorCapture):
+    """Download logger that also remembers yt-dlp's warnings, so a no-formats failure
+    can be traced to a broken YouTube challenge solver instead of the format setting."""
+
+    def __init__(self, platform: str = "youtube"):
+        super().__init__()
+        self.platform = platform
+        self.challenge_failed = False
+
+    def warning(self, msg):
+        super().warning(msg)
+        text = str(msg).lower()
+        if any(m in text for m in _CHALLENGE_WARNING_MARKERS):
+            self.challenge_failed = True
+
+    def annotate(self, message: str) -> str:
+        """The error message, with the challenge marker added when a no-formats failure
+        came with a challenge-solver warning in the same attempt."""
+        lowered = message.lower()
+        if (self.platform == "youtube" and self.challenge_failed and YTDLP_CHALLENGE_MARKER not in message
+                and any(m in lowered for m in _NO_FORMAT_MARKERS)):
+            return f"{message} {YTDLP_CHALLENGE_MARKER}"
+        return message
 
 
 def _tab_absent(message: str) -> bool:
@@ -772,12 +802,19 @@ class YtdlpService:
 
         logger.info("yt-dlp download starting: %s -> %s", video_url, output_path)
         logger.info("yt-dlp extracting info and acquiring PO token (this may take a moment)...")
+        capture = _DownloadLogCapture(platform)
+        opts["logger"] = capture
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(video_url, download=True)
                 logger.info("yt-dlp download completed: %s", video_url)
                 return info or {}
         except Exception as e:
+            message = str(e)
+            annotated = capture.annotate(message)
+            if annotated != message:
+                logger.error("yt-dlp download failed: %s - %s", video_url, annotated)
+                raise yt_dlp.utils.DownloadError(annotated) from e
             logger.error("yt-dlp download failed: %s - %s", video_url, e)
             raise
         finally:

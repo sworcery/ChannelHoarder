@@ -82,7 +82,8 @@ RUN pip install --no-cache-dir bgutil-ytdlp-pot-provider
 # with yt-dlp releases without editing requirements.txt. Placed after the heavy layers
 # so only this layer re-runs on a scheduled rebuild.
 ARG CACHEBUST=0
-RUN echo "yt-dlp refresh ${CACHEBUST}" && pip install --no-cache-dir --upgrade yt-dlp
+RUN echo "yt-dlp refresh ${CACHEBUST}" && pip install --no-cache-dir --upgrade yt-dlp \
+    && mkdir -p /app && python -c "import importlib.metadata as m; print(m.version('yt-dlp'))" > /app/ytdlp-version.txt
 
 # Copy backend code
 COPY backend/app/ ./app/

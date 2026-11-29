@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import async_session
 from app.models import AppSetting, Channel, Video, DownloadQueue, DownloadLog
-from app.services import channel_activity, queue_state
+from app.services import channel_activity, failure_guard, queue_state
 from app.services.diagnostics_service import DiagnosticsService
 from app.services.settings_service import get_setting, get_settings
 from app.services.metadata_service import write_episode_nfo, write_tvshow_nfo
@@ -751,6 +751,8 @@ class DownloadService:
             except Exception:
                 logger.error("Failed to clean up queue entry %d", queue_id, exc_info=True)
 
+        await failure_guard.record_outcome(cdata.platform, vdata.pk, None, channel_id=cdata.pk)
+
         await self.notification.broadcast("download_complete", {
             "video_id": vdata.video_id,
             "title": vdata.title,
@@ -937,7 +939,10 @@ class DownloadService:
                 else:
                     logger.info("Skipping cookie invalidation - cookies were uploaded %ds ago", int(cookie_age_seconds))
 
+            platform = channel.platform
             await db.commit()
+
+        await failure_guard.record_outcome(platform, video_id, code.value, error_str, channel_id=channel_id)
 
         # Broadcast failure + cookie expiration events
         if code == ErrorCode.AUTH_EXPIRED:

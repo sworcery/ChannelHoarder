@@ -145,6 +145,19 @@ class SchedulerService:
             name="Scan channels whose RSS feed shows a new video",
         )
 
+        # While a platform's downloads are held for failing everywhere, check every
+        # 30 minutes whether they work again (does nothing otherwise). The first run,
+        # shortly after startup, also lifts a hold made under an older yt-dlp.
+        from app.services.failure_guard import PROBE_MINUTES, probe_held_platforms
+        self.scheduler.add_job(
+            probe_held_platforms,
+            IntervalTrigger(minutes=PROBE_MINUTES),
+            id="failure_guard_probe",
+            replace_existing=True,
+            name="Check held platform downloads",
+            next_run_time=datetime.now() + timedelta(seconds=45),
+        )
+
         self.scheduler.start()
         logger.info("Scheduler started with %d jobs", len(self.scheduler.get_jobs()))
 

@@ -5,6 +5,20 @@ All notable changes to ChannelHoarder will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.3] - unreleased
+
+### Added
+- **Downloads stop and recover on their own when a site breaks.** If the last 10 downloads from one site all fail within a few hours, across at least three channels, ChannelHoarder pauses downloads from that site only (others keep going). It sends one alert through your notifications and shows it on the Dashboard with a "Try now" button, and the waiting videos say why they wait. Every 30 minutes it checks a few waiting videos and resumes as soon as one works, checking less often if the site keeps failing. It also resumes after a container update brings a newer yt-dlp, or when you press "Try now". Waiting videos keep their retries instead of using them up.
+- When a newer yt-dlp is out, the Dashboard alert says so.
+
+### Changed
+- The published `latest` image is checked daily and rebuilt when a new yt-dlp is released, instead of once a week, so site fixes reach you sooner.
+
+### Fixed
+- When a YouTube change stops yt-dlp from solving YouTube's JavaScript challenge, the error now says yt-dlp needs updating, instead of suggesting a different player client. Those videos retry later instead of failing for good.
+- A dropped DNS lookup now counts as a network error, and an offline YouTube live-stream page is marked as a livestream; both used to show as an unknown error.
+- An age-restricted or private YouTube video no longer reads as expired cookies, which could pause the whole queue.
+
 ## [2.0.2] - 2026-11-28
 
 ### Fixed

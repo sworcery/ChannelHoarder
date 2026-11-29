@@ -328,8 +328,10 @@ export default function DownloadsPage() {
     staleTime: 5000,
     enabled: tab === "queue",
   })
-  const busyChannels = heldChannels ?? []
+  // Channels held for a platform-wide failure carry their own full label; the rest are busy channels
+  const busyChannels = (heldChannels ?? []).filter((c) => !c.label)
   const busyReasonById = new Map(busyChannels.map((c) => [c.id, c.reason]))
+  const platformHeldLabelById = new Map((heldChannels ?? []).filter((c) => c.label).map((c) => [c.id, c.label as string]))
 
   const { data: history, isLoading: historyLoading } = useQuery({
     queryKey: ["download-history", page, debouncedSearch, tab === "failed" ? "failed" : undefined],
@@ -562,6 +564,10 @@ export default function DownloadsPage() {
     }
     if (entry.started_at) {
       return { label: "In progress", icon: <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />, color: "text-primary" }
+    }
+    const platformHeld = platformHeldLabelById.get(entry.video?.channel_id)
+    if (platformHeld) {
+      return { label: platformHeld, icon: <Clock className="h-3.5 w-3.5 text-warning" />, color: "text-warning" }
     }
     const busy = busyReasonById.get(entry.video?.channel_id)
     if (busy) {

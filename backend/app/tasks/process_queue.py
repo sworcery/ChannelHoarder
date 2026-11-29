@@ -8,7 +8,7 @@ from sqlalchemy.orm import joinedload
 from app.config import settings
 from app.database import async_session
 from app.models import AppSetting, Channel, DownloadQueue, Video
-from app.services import channel_activity, queue_service
+from app.services import channel_activity, failure_guard, queue_service
 from app.services.download_service import DownloadService
 from app.services.queue_order import queue_order_by
 from app.services.queue_state import get_pause_state
@@ -142,6 +142,11 @@ async def process_download_queue():
             # stall the rest of the queue. (A draining channel's action is waiting for
             # its running download to end: nothing new starts there so it can finish.)
             query = query.where(or_(Channel.id.is_(None), Channel.id.notin_(list(blocked))))
+        # A platform whose downloads all fail for a reason that isn't one video's is held:
+        # nothing starts for it, so its queued rows keep their retries.
+        held = await failure_guard.held_platforms(db)
+        if held:
+            query = query.where(or_(Channel.id.is_(None), Channel.platform.notin_(list(held))))
         result = await db.execute(
             query.order_by(*queue_order_by(queue_order))
             .limit(slots + len(running_video_ids))
