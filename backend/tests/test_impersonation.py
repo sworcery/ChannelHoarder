@@ -11,9 +11,10 @@ class TestCurlCffiCompatibility:
         from packaging.version import Version
 
         v = Version(curl_cffi.__version__)
-        assert v == Version("0.5.10") or (
-            Version("0.10.0") <= v < Version("0.15.0")
-        ), f"curl_cffi {v} is outside yt-dlp's supported range (0.5.10, 0.10.x-0.14.x)"
+        # yt-dlp 2026.12.06 supports >=0.5.10,<0.18 (excluding 0.6-0.9)
+        assert Version("0.10.0") <= v < Version("0.18.0") or v == Version("0.5.10"), (
+            f"curl_cffi {v} is outside yt-dlp's supported range"
+        )
 
     def test_ytdlp_curlcffi_handler_loads(self):
         from yt_dlp.networking._curlcffi import CurlCFFIRH

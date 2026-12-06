@@ -5,6 +5,17 @@ All notable changes to ChannelHoarder will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.4] - unreleased
+
+### Security
+- Updated curl_cffi (used to reach Rumble, Odysee and other sites) to 0.17, which fixes advisory PYSEC-2026-2431. It was held back because older yt-dlp versions broke with newer curl_cffi; yt-dlp 2026.12.06 supports it, and ChannelHoarder now requires that version.
+
+### Fixed
+- A finished download never overwrites another video's file. With a custom naming template that leaves out the video ID, two videos can end up with the same name; the second now gets " (2)" instead of replacing the first, and the log says why. Re-downloads and quality upgrades still replace the video's own file.
+- A scan no longer renames or renumbers a channel's files while "Download subtitles" is running for it, which could leave subtitle files under old names. The next scan does it.
+- Restoring a backup made before 2.0 no longer brings back old Max Retries, User-Agent Rotation or Log Level values over your container's settings. Backups now record which version made them.
+- Downloads that use a separate temp folder no longer log a yt-dlp warning about `--paths` every time.
+
 ## [2.0.3] - 2026-11-29
 
 ### Added
