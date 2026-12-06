@@ -5,7 +5,7 @@ All notable changes to ChannelHoarder will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.0.4] - unreleased
+## [2.0.4] - 2026-12-06
 
 ### Security
 - Updated curl_cffi (used to reach Rumble, Odysee and other sites) to 0.17, which fixes advisory PYSEC-2026-2431. It was held back because older yt-dlp versions broke with newer curl_cffi; yt-dlp 2026.12.06 supports it, and ChannelHoarder now requires that version.
