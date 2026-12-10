@@ -5,6 +5,11 @@ All notable changes to ChannelHoarder will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.4] - unreleased
+
+### Added
+- **Metadata Language** (Settings > Media Management, #56). Some channels translate their video titles and descriptions, and YouTube shows each viewer the version in their language. Enter a language code such as `en` and new videos are saved with the channel's translation in that language when it has one: file names, `.nfo` files and the UI all use it. Videos without a translation keep their original text. YouTube only; it needs a YouTube Data API key and costs one quota unit per 50 new videos. Videos already in your library keep their names.
+
 ## [2.0.3] - 2026-11-29
 
 ### Added

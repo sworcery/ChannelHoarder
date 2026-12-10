@@ -176,6 +176,49 @@ class YouTubeAPIService:
 
         return dates
 
+    async def get_localized_text(self, video_ids: list[str], lang: str) -> dict[str, dict[str, str | None]]:
+        """Batch-fetch each video's title and description in `lang`.
+
+        Channels can translate their titles and descriptions; YouTube shows a viewer
+        the version in their language. With `hl`, videos.list returns that version
+        in snippet.localized, or the default-language text when there is no
+        translation. Returns {video_id: {"title": ..., "description": ...}}, only
+        for videos whose text differs from the default. One quota unit per 50 videos.
+        """
+        if not self.api_key or not video_ids or not lang:
+            return {}
+
+        localized: dict[str, dict[str, str | None]] = {}
+        for i in range(0, len(video_ids), 50):
+            batch = video_ids[i:i + 50]
+            params = {
+                "part": "snippet",
+                "id": ",".join(batch),
+                "hl": lang,
+                "key": self.api_key,
+            }
+            try:
+                async with httpx.AsyncClient(timeout=30) as client:
+                    resp = await client.get(f"{YOUTUBE_API_BASE}/videos", params=params)
+                    resp.raise_for_status()
+                    data = resp.json()
+            except Exception as e:
+                logger.warning("Failed to fetch %s titles: %s", lang, e)
+                break
+
+            for item in data.get("items", []):
+                snippet = item.get("snippet", {})
+                text = snippet.get("localized") or {}
+                title = text.get("title")
+                description = text.get("description")
+                if not title:
+                    continue
+                if title == snippet.get("title") and description == snippet.get("description"):
+                    continue
+                localized[item.get("id", "")] = {"title": title, "description": description}
+
+        return localized
+
     async def validate_api_key(self) -> tuple[bool, str]:
         """Check if the API key is valid. Returns (success, message)."""
         if not self.api_key:

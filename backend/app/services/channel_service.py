@@ -603,6 +603,31 @@ class ChannelService:
             self.ytdlp.get_channel_video_list_all_tabs, channel.channel_url, platform
         )
 
+    async def _localize_entries(self, entries: list[dict], platform: str) -> None:
+        """Use the channel's own translation of new videos' titles and descriptions.
+
+        With Settings > Media Management > Metadata Language set, a video that the
+        channel translated into that language is saved with the translated title and
+        description (as YouTube shows it to a viewer in that language), so file names,
+        .nfo files and the UI use it. Needs the YouTube Data API; without a key, or
+        when the request fails, the default-language text is kept.
+        """
+        if not entries or not self.yt_api or platform != "youtube":
+            return
+        from app.services.settings_service import get_setting
+        lang = (await get_setting(self.db, "metadata_language") or "").strip()
+        if not lang:
+            return
+        localized = await self.yt_api.get_localized_text([e["vid_id"] for e in entries], lang)
+        for entry in entries:
+            text = localized.get(entry["vid_id"])
+            if text:
+                entry["title"] = text["title"]
+                if text.get("description"):
+                    entry["description"] = text["description"]
+        if localized:
+            logger.info("Using %s titles for %d new video(s)", lang, len(localized))
+
     async def _clear_scan_failed(self, channel: Channel) -> None:
         """The listing reads again: drop SCAN_FAILED and set health from what is left."""
         channel.last_error_code = None
@@ -939,6 +964,8 @@ class ChannelService:
             if entry["upload_date"] is None:
                 entry["upload_date"] = today
                 logger.warning("Could not determine upload date for %s, defaulting to today", entry["vid_id"])
+
+        await self._localize_entries(enriched_entries, platform)
 
         # Sort by upload date (oldest first) so episode numbers are chronological
         enriched_entries.sort(key=lambda e: e["upload_date"])
