@@ -5,6 +5,13 @@ All notable changes to ChannelHoarder will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.4] - unreleased
+
+### Fixed
+- English subtitles are found when YouTube labels them `en-US`, `en-GB` or another regional code instead of plain `en` (#58). Before, those videos got no subtitles at all. ChannelHoarder still fetches one English track per video and saves it as `.en.vtt`, so existing files, moves and media servers are unaffected.
+- "Download Missing Subtitles" reports what happened: videos without English subtitles and failed requests (such as YouTube's "Too Many Requests") are counted separately, instead of every video counting as downloaded.
+- "Download Missing Subtitles" waits between videos using the download delay from Settings > Anti-Detection, so a large channel no longer sets off YouTube's subtitle rate limit.
+
 ## [2.0.3] - 2026-11-29
 
 ### Added

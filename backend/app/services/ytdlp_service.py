@@ -26,6 +26,92 @@ rumble_fallback.install()
 # wanted content isn't cut.
 _SPONSORBLOCK_CATEGORIES = ["sponsor", "selfpromo", "interaction"]
 
+# What download_subtitles_only reports.
+SUBTITLES_DOWNLOADED = "downloaded"
+SUBTITLES_UNAVAILABLE = "unavailable"
+SUBTITLES_FAILED = "failed"
+
+
+def _is_english(lang: str) -> bool:
+    return lang == "en" or lang.startswith("en-")
+
+
+def _english_rank(lang: str, preferred: tuple[str, ...]) -> tuple[int, str]:
+    return (preferred.index(lang) if lang in preferred else len(preferred), lang)
+
+
+def pick_english_subtitle_lang(normal: dict | None, automatic: dict | None) -> str | None:
+    """Choose one English subtitle track, or None if there is none.
+
+    YouTube labels English tracks `en`, `en-US`, `en-GB`, and so on, and an
+    exact "en" match misses the regional ones. Uploaded subtitles win over
+    automatic captions. Among automatic captions, `en-orig` (the speech
+    recognition of an English video) beats `en`, which may be a machine
+    translation of another language.
+    """
+    for tracks, preferred in (
+        (normal, ("en", "en-US", "en-GB")),
+        (automatic, ("en-orig", "en", "en-US", "en-GB")),
+    ):
+        english = [lang for lang in (tracks or {}) if _is_english(lang)]
+        if english:
+            return min(english, key=lambda lang: _english_rank(lang, preferred))
+    return None
+
+
+_english_ydl_classes: dict[type, type] = {}
+
+
+def _english_subtitles_ydl(opts: dict):
+    """A YoutubeDL that downloads at most one English subtitle track.
+
+    Built from whatever yt_dlp.YoutubeDL is at call time, so tests that replace
+    it with a fake keep working.
+    """
+    base = yt_dlp.YoutubeDL
+    if not isinstance(base, type):
+        return base(opts)
+    cls = _english_ydl_classes.get(base)
+    if cls is None:
+        class EnglishSubtitlesYDL(base):
+            def process_subtitles(self, video_id, normal_subtitles, automatic_captions):
+                lang = pick_english_subtitle_lang(
+                    normal_subtitles if self.params.get("writesubtitles") else None,
+                    automatic_captions if self.params.get("writeautomaticsub") else None,
+                )
+                if lang is None:
+                    return None
+                saved = self.params.get("subtitleslangs")
+                self.params["subtitleslangs"] = [re.escape(lang)]
+                try:
+                    return super().process_subtitles(video_id, normal_subtitles, automatic_captions)
+                finally:
+                    self.params["subtitleslangs"] = saved
+
+        cls = _english_ydl_classes[base] = EnglishSubtitlesYDL
+    return cls(opts)
+
+
+def normalise_subtitle_names(info: dict | None) -> list[str]:
+    """Rename downloaded `<base>.en-US.vtt` (etc.) to `<base>.en.vtt`.
+
+    Everything else (the "already has subtitles" check, moves, renames, deletes
+    and media servers) looks for `.en.<ext>`. Returns the subtitle paths now on disk.
+    """
+    paths = []
+    for lang, sub in ((info or {}).get("requested_subtitles") or {}).items():
+        path, ext = sub.get("filepath"), sub.get("ext")
+        if not path or not ext or not Path(path).exists():
+            continue
+        suffix = f".{lang}.{ext}"
+        if lang != "en" and path.endswith(suffix):
+            target = path[: -len(suffix)] + f".en.{ext}"
+            Path(path).replace(target)
+            sub["filepath"] = path = target
+        paths.append(path)
+    return paths
+
+
 _impersonate_target = None
 _impersonate_checked = False
 _impersonate_lock = threading.Lock()
@@ -785,7 +871,6 @@ class YtdlpService:
             "writeinfojson": True,
             "writesubtitles": subtitles_enabled,
             "writeautomaticsub": subtitles_enabled,
-            "subtitleslangs": ["en"] if subtitles_enabled else [],
             "postprocessors": postprocessors,
             "socket_timeout": 30,
             "retries": 3,
@@ -805,9 +890,11 @@ class YtdlpService:
         capture = _DownloadLogCapture(platform)
         opts["logger"] = capture
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
+            with _english_subtitles_ydl(opts) as ydl:
                 info = ydl.extract_info(video_url, download=True)
                 logger.info("yt-dlp download completed: %s", video_url)
+                if subtitles_enabled:
+                    normalise_subtitle_names(info)
                 return info or {}
         except Exception as e:
             message = str(e)
@@ -825,7 +912,7 @@ class YtdlpService:
         video_url: str,
         output_path: str,
         platform: str = "youtube",
-    ) -> bool:
+    ) -> str:
         """Download only subtitles for a video without re-downloading the video itself.
 
         Args:
@@ -834,28 +921,36 @@ class YtdlpService:
             platform: Platform identifier
 
         Returns:
-            True if subtitles were downloaded, False otherwise
+            SUBTITLES_DOWNLOADED when a subtitle file was written,
+            SUBTITLES_UNAVAILABLE when the video has no English subtitles, or
+            SUBTITLES_FAILED when the request failed (e.g. HTTP 429).
         """
         opts = self._base_opts(platform=platform)
         opts.update({
             "skip_download": True,
             "writesubtitles": True,
             "writeautomaticsub": True,
-            "subtitleslangs": ["en"],
             "outtmpl": output_path + ".%(ext)s",
             "quiet": True,
             "no_warnings": True,
         })
 
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                ydl.extract_info(video_url, download=True)
-                return True
+            with _english_subtitles_ydl(opts) as ydl:
+                info = ydl.extract_info(video_url, download=True)
         except Exception as e:
             logger.warning("Subtitle download failed for %s: %s", video_url, e)
-            return False
+            return SUBTITLES_FAILED
         finally:
             self._cleanup_cookie_tmp(opts)
+
+        if not (info or {}).get("requested_subtitles"):
+            logger.info("No English subtitles available for %s", video_url)
+            return SUBTITLES_UNAVAILABLE
+        if normalise_subtitle_names(info):
+            return SUBTITLES_DOWNLOADED
+        logger.warning("Subtitle download for %s wrote no file", video_url)
+        return SUBTITLES_FAILED
 
     def get_version(self) -> str:
         """Get current yt-dlp version (the one loaded in this process)."""
