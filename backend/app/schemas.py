@@ -278,6 +278,7 @@ class SettingsUpdate(BaseModel):
     subtitles_enabled: Optional[bool] = None  # Download subtitles/captions with videos
     chapters_enabled: Optional[bool] = None  # Embed chapter markers in downloaded videos
     sponsorblock_mode: Optional[Literal["off", "mark", "remove"]] = None  # SponsorBlock: off, mark as chapters, or remove segments
+    metadata_language: Optional[str] = None  # Use the channel's translated titles in this language ("" = off)
     # Notification providers
     discord_webhook_url: Optional[str] = None
     # File permissions
@@ -289,6 +290,16 @@ class SettingsUpdate(BaseModel):
     max_video_duration: Optional[int] = None  # Max duration in seconds (0 = disabled)
     # System
     log_level: Optional[str] = None  # debug, info, warning, error
+
+    @field_validator("metadata_language")
+    @classmethod
+    def _metadata_language_code(cls, v):
+        if v is None:
+            return v
+        v = v.strip()
+        if v and not re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*", v):
+            raise ValueError("metadata_language must be a language code such as en, fr or pt-BR, or empty")
+        return v
 
     @field_validator("log_level")
     @classmethod
