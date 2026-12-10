@@ -88,6 +88,19 @@ def _english_subtitles_ydl(opts: dict):
                 finally:
                     self.params["subtitleslangs"] = saved
 
+            def _write_subtitles(self, info_dict, filename):
+                # A subtitle that can't be fetched (YouTube answers subtitle requests
+                # with HTTP 429 long before it limits videos) must not fail the whole
+                # download. ignoreerrors=True is yt-dlp's own "warn and go on" for
+                # this step; it is set only while subtitles are written, so video and
+                # format errors stay fatal.
+                saved = self.params.get("ignoreerrors")
+                self.params["ignoreerrors"] = True
+                try:
+                    return super()._write_subtitles(info_dict, filename)
+                finally:
+                    self.params["ignoreerrors"] = saved
+
         cls = _english_ydl_classes[base] = EnglishSubtitlesYDL
     return cls(opts)
 
@@ -894,7 +907,13 @@ class YtdlpService:
                 info = ydl.extract_info(video_url, download=True)
                 logger.info("yt-dlp download completed: %s", video_url)
                 if subtitles_enabled:
-                    normalise_subtitle_names(info)
+                    written = normalise_subtitle_names(info)
+                    if (info or {}).get("requested_subtitles") and not written:
+                        logger.warning(
+                            "Subtitles for %s could not be downloaded; the video was saved without them. "
+                            "\"Download Missing Subtitles\" on the channel can fetch them later.",
+                            video_url,
+                        )
                 return info or {}
         except Exception as e:
             message = str(e)

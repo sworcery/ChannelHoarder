@@ -148,3 +148,73 @@ class TestDownloadSubtitlesOnlyOutcome:
         self._run(monkeypatch, tmp_path, capture)
         assert "subtitleslangs" not in seen
         assert seen["writesubtitles"] and seen["writeautomaticsub"]
+
+
+class TestSubtitleFailureIsNotFatal:
+    """A subtitle 429 must not fail the video: yt-dlp's real _write_subtitles,
+    with the HTTP request replaced by one that answers 429."""
+
+    def _ydl(self, tmp_path, ignoreerrors=False):
+        return _english_subtitles_ydl({
+            "quiet": True, "writesubtitles": True, "writeautomaticsub": True,
+            "ignoreerrors": ignoreerrors, "outtmpl": str(tmp_path / "v.%(ext)s"),
+        })
+
+    def _info(self):
+        return {
+            "id": "x", "title": "t", "ext": "mp4",
+            "requested_subtitles": {"en-US": {"ext": "vtt", "url": "https://example.com/en-US.vtt"}},
+        }
+
+    def test_429_becomes_a_warning(self, tmp_path, monkeypatch):
+        ydl = self._ydl(tmp_path)
+
+        def answer_429(*a, **kw):
+            raise yt_dlp.utils.DownloadError("HTTP Error 429: Too Many Requests")
+
+        monkeypatch.setattr(ydl, "dl", answer_429)
+        info = self._info()
+        assert ydl._write_subtitles(info, str(tmp_path / "v.mp4")) == []  # no file, no exception
+        assert normalise_subtitle_names(info) == []
+        assert ydl.params["ignoreerrors"] is False  # restored: other errors stay fatal
+
+    def test_success_still_writes(self, tmp_path, monkeypatch):
+        ydl = self._ydl(tmp_path)
+
+        def write(filename, info, subtitle=False):
+            Path(filename).write_text("WEBVTT")
+
+        monkeypatch.setattr(ydl, "dl", write)
+        info = self._info()
+        assert len(ydl._write_subtitles(info, str(tmp_path / "v.mp4"))) == 1
+        assert normalise_subtitle_names(info) == [str(tmp_path / "v.en.vtt")]
+
+    def test_plain_youtubedl_would_fail(self, tmp_path, monkeypatch):
+        # The behaviour this replaces: stock yt-dlp raises and the download fails.
+        ydl = yt_dlp.YoutubeDL({"quiet": True, "writesubtitles": True, "ignoreerrors": False,
+                                "outtmpl": str(tmp_path / "v.%(ext)s")})
+
+        def answer_429(*a, **kw):
+            raise yt_dlp.utils.DownloadError("HTTP Error 429: Too Many Requests")
+
+        monkeypatch.setattr(ydl, "dl", answer_429)
+        with pytest.raises(yt_dlp.utils.DownloadError, match="Unable to download video subtitles"):
+            ydl._write_subtitles(self._info(), str(tmp_path / "v.mp4"))
+
+    def test_subtitle_only_run_reports_failed(self, tmp_path, monkeypatch):
+        # With the error now a warning, a subtitle-only run still says "failed",
+        # because no file was written.
+        info = {"requested_subtitles": {"en": {"ext": "vtt"}}}
+
+        class _FakeYDL:
+            def __init__(self, opts):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def extract_info(self, url, download=True):
+                return info
+
+        monkeypatch.setattr(ys.yt_dlp, "YoutubeDL", _FakeYDL)
+        assert YtdlpService().download_subtitles_only("https://youtu.be/x", str(tmp_path / "v")) == SUBTITLES_FAILED
