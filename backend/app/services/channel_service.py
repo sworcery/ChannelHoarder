@@ -22,7 +22,7 @@ from app.services.import_service import (
 from app.services.metadata_service import write_tvshow_nfo
 from app.services.naming_service import build_output_path
 from app.services.notification_service import NotificationService
-from app.services.youtube_api_service import YouTubeAPIService
+from app.services.youtube_api_service import YouTubeAPIService, describe_error
 from app.services.ytdlp_service import ChannelListingError, YtdlpService, channel_avatar_url
 from app.utils.file_utils import channel_folder_name, file_keys, sanitize_filename
 from app.utils.error_codes import ErrorCode, classify_error
@@ -598,7 +598,7 @@ class ChannelService:
                 await self._tag_shorts_from_tab(channel, video_list, platform)
                 return video_list
             except Exception as e:
-                logger.warning("YouTube API failed for %s, falling back to yt-dlp: %s", channel.channel_name, e)
+                logger.warning("YouTube API failed for %s, falling back to yt-dlp: %s", channel.channel_name, describe_error(e))
         # Playlists and non-API platforms always use yt-dlp
         return await asyncio.to_thread(
             self.ytdlp.get_channel_video_list_all_tabs, channel.channel_url, platform
@@ -615,19 +615,27 @@ class ChannelService:
         """
         if not entries or not self.yt_api or platform != "youtube":
             return
-        from app.services.settings_service import get_setting
-        lang = (await get_setting(self.db, "metadata_language") or "").strip()
-        if not lang:
-            return
-        localized = await self.yt_api.get_localized_text([e["vid_id"] for e in entries], lang)
-        for entry in entries:
-            text = localized.get(entry["vid_id"])
-            if text:
-                entry["title"] = text["title"]
-                if text.get("description"):
-                    entry["description"] = text["description"]
-        if localized:
-            logger.info("Using %s titles for %d new video(s)", lang, len(localized))
+        # A scan must never fail because of localization: on any error keep the
+        # default-language text.
+        try:
+            from app.services.settings_service import get_setting
+            lang = (await get_setting(self.db, "metadata_language") or "").strip()
+            if not lang:
+                return
+            localized = await self.yt_api.get_localized_text([e["vid_id"] for e in entries], lang)
+            for entry in entries:
+                text = localized.get(entry["vid_id"])
+                if text and text.get("title"):
+                    # Keep the original: the title filter and the Shorts tag check
+                    # look at both titles.
+                    entry["original_title"] = entry["title"]
+                    entry["title"] = text["title"]
+                    if text.get("description"):
+                        entry["description"] = text["description"]
+            if localized:
+                logger.info("Using %s titles for %d new video(s)", lang, len(localized))
+        except Exception as e:
+            logger.warning("Could not use translated titles, keeping the originals: %s", describe_error(e))
 
     async def _clear_scan_failed(self, channel: Channel) -> None:
         """The listing reads again: drop SCAN_FAILED and set health from what is left."""
@@ -989,6 +997,7 @@ class ChannelService:
             season = upload_date.year
 
             title = entry["title"]
+            original_title = entry.get("original_title") or title
             description = entry["description"]
             duration = entry["duration"]
             thumbnail = entry["thumbnail"]
@@ -1001,9 +1010,13 @@ class ChannelService:
             is_short_entry = False
 
             if not is_livestream_entry:
-                is_short_entry = is_short(
-                    getattr(channel, "platform", "youtube"), entry.get("source_url"),
-                    title, duration, source_tab == "shorts",
+                # The #shorts tag counts in either the translated or the original title
+                is_short_entry = any(
+                    is_short(
+                        getattr(channel, "platform", "youtube"), entry.get("source_url"),
+                        t, duration, source_tab == "shorts",
+                    )
+                    for t in {title, original_title}
                 )
                 if not is_short_entry and live_status in ("is_live", "was_live", "is_upcoming", "post_live"):
                     is_livestream_entry = True
@@ -1135,15 +1148,20 @@ class ChannelService:
                 continue
 
             # Check per-channel title filter (keyword or regex)
+            # A translated video matches when either its translated or its original title does.
             if channel.title_filter and title:
                 title_matched = False
-                if channel.title_filter_is_regex:
-                    if title_filter_re:
-                        title_matched = bool(title_filter_re.search(title))
-                else:
-                    keywords = [k.strip() for k in channel.title_filter.split(",") if k.strip()]
-                    title_lower = title.lower()
-                    title_matched = any(kw.lower() in title_lower for kw in keywords)
+                for candidate in {title, original_title}:
+                    if not candidate:
+                        continue
+                    if channel.title_filter_is_regex:
+                        if title_filter_re and title_filter_re.search(candidate):
+                            title_matched = True
+                    else:
+                        keywords = [k.strip() for k in channel.title_filter.split(",") if k.strip()]
+                        candidate_lower = candidate.lower()
+                        if any(kw.lower() in candidate_lower for kw in keywords):
+                            title_matched = True
                 filter_mode = getattr(channel, "title_filter_mode", "include")
                 should_skip = (not title_matched) if filter_mode == "include" else title_matched
                 if should_skip:

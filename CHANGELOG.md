@@ -8,7 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.0.5] - unreleased
 
 ### Added
-- **Metadata Language** (Settings > Media Management, #56). Some channels translate their video titles and descriptions, and YouTube shows each viewer the version in their language. Enter a language code such as `en` and new videos are saved with the channel's translation in that language when it has one: file names, `.nfo` files and the UI all use it. Videos without a translation keep their original text. YouTube only; it needs a YouTube Data API key and costs one quota unit per 50 new videos. Videos already in your library keep their names.
+- **Metadata Language** (Settings > Media Management, #56). Some channels translate their video titles and descriptions, and YouTube shows each viewer the version in their language. Enter a language code such as `en` and new videos are saved with the channel's translation in that language when it has one: file names, `.nfo` files and the UI all use it. Videos without a translation keep their original text. YouTube only; it needs a YouTube Data API key and costs one quota unit per 50 new videos. Videos already in your library keep their names. A channel's title filter and the Shorts rule check both the original and the translated title, so a filter written in the channel's own language keeps working.
+
+### Security
+- The YouTube Data API key no longer shows up in the log or in the message shown when the key check fails. Errors from YouTube's API are now logged by type and status code only.
 
 ## [2.0.4] - 2026-12-06
 

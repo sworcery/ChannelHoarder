@@ -153,6 +153,138 @@ class TestLocalizeEntries:
         assert api.calls == []
 
 
+    async def test_failure_never_raises_and_keeps_titles(self, monkeypatch):
+        class Boom:
+            async def get_localized_text(self, ids, lang):
+                raise RuntimeError("boom")
+
+        entries = _entries()
+        await _service(monkeypatch, Boom(), "en")._localize_entries(entries, "youtube")
+        assert entries == _entries()
+
+    async def test_odd_payload_never_raises(self, monkeypatch):
+        api = _FakeAPI({"m8ByPVN7iac": None, "other": "not a dict"})
+        entries = _entries()
+        await _service(monkeypatch, api, "en")._localize_entries(entries, "youtube")
+        assert entries == _entries()
+
+    async def test_original_title_kept_only_when_translated(self, monkeypatch):
+        api = _FakeAPI({"m8ByPVN7iac": {"title": EN_TITLE, "description": "en desc"}})
+        entries = _entries()
+        await _service(monkeypatch, api, "en")._localize_entries(entries, "youtube")
+        assert entries[0]["original_title"] == FR_TITLE
+        assert "original_title" not in entries[1]
+
+
+class TestKeyNeverLogged:
+    async def test_error_message_with_key_is_not_logged(self, fake_api, caplog):
+        class _Leaky(_FakeClient):
+            async def get(self, url, params=None):
+                raise RuntimeError(f"Client error for url '{url}?id=a&key=SECRET'")
+
+        yas.httpx.AsyncClient = _Leaky
+        with caplog.at_level("DEBUG"):
+            assert await fake_api.get_localized_text(["a"], "en") == {}
+            assert await fake_api._batch_fetch_durations(["a"]) == {}
+            assert await fake_api.get_video_dates(["a"]) == {}
+            assert await fake_api.get_channel_thumbnail("c") is None
+            ok, msg = await fake_api.validate_api_key()
+        assert not ok and "SECRET" not in msg
+        assert caplog.records
+        assert "SECRET" not in caplog.text
+
+    async def test_http_status_error_logs_status_only(self, fake_api, caplog):
+        import httpx
+
+        class _Quota(_FakeClient):
+            async def get(self, url, params=None):
+                req = httpx.Request("GET", url, params={"key": "SECRET"})
+                raise httpx.HTTPStatusError("403 for " + str(req.url), request=req,
+                                            response=httpx.Response(403, request=req))
+
+        yas.httpx.AsyncClient = _Quota
+        with caplog.at_level("DEBUG"):
+            await fake_api.get_localized_text(["a"], "en")
+        assert "SECRET" not in caplog.text
+        assert "HTTPStatusError" in caplog.text and "403" in caplog.text
+
+
+class TestScanUsesBothTitles:
+    """The title filter and the #shorts tag see the original title as well as the translation."""
+
+    async def _scan(self, monkeypatch, tmp_path, title_filter, mode, original):
+        import json
+        from datetime import date as _d
+        from sqlalchemy import select
+        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+        from sqlalchemy.pool import StaticPool
+        from app.config import settings
+        from app.database import Base
+        from app.models import AppSetting, Channel, Video
+        from app.services.channel_service import ChannelService, _scanning_channels
+        from app.services.ytdlp_service import YtdlpService
+
+        async def _noop(*a, **k):
+            return 0
+
+        monkeypatch.setattr(settings, "YOUTUBE_API_KEY", "")
+        monkeypatch.setattr(settings, "DOWNLOAD_DIR", str(tmp_path))
+        _scanning_channels.clear()
+        monkeypatch.setattr(ChannelService, "_backfill_channel_art", _noop)
+        monkeypatch.setattr(ChannelService, "_auto_import_existing", _noop)
+        monkeypatch.setattr(ChannelService, "_rename_existing_files", _noop)
+        monkeypatch.setattr(ChannelService, "_correct_fallback_dates", _noop)
+        monkeypatch.setattr(YtdlpService, "get_rss_upload_dates", lambda self, *a, **k: {})
+
+        async def fake_list(self, channel):
+            return [{"id": "m8ByPVN7iac", "title": original, "upload_date": "20260901", "duration": 600}]
+
+        monkeypatch.setattr(ChannelService, "fetch_video_list", fake_list)
+
+        eng = create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=StaticPool,
+                                  connect_args={"check_same_thread": False})
+        async with eng.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        maker = async_sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
+        try:
+            async with maker() as db:
+                db.add(AppSetting(key="metadata_language", value=json.dumps("en")))
+                ch = Channel(channel_id="id_x", channel_name="x", channel_url="https://example.com/x",
+                             platform="youtube", auto_download=False, health_status="healthy",
+                             download_dir=str(tmp_path / "x"), thumbnail_url="https://example.com/a.jpg",
+                             title_filter=title_filter, title_filter_mode=mode)
+                db.add(ch)
+                await db.commit()
+                svc = ChannelService(db)
+                svc.yt_api = _FakeAPI({"m8ByPVN7iac": {"title": EN_TITLE, "description": None}})
+                await svc._scan_channel_inner(ch)
+                db.expire_all()
+                return (await db.execute(select(Video).where(Video.video_id == "m8ByPVN7iac"))).scalar_one()
+        finally:
+            _scanning_channels.clear()
+            await eng.dispose()
+
+    async def test_include_filter_in_original_language_still_matches(self, monkeypatch, tmp_path):
+        v = await self._scan(monkeypatch, tmp_path, "Berliet", "include", FR_TITLE)
+        assert v.title == EN_TITLE and v.status != "skipped"
+
+    async def test_include_filter_in_translated_language_matches(self, monkeypatch, tmp_path):
+        v = await self._scan(monkeypatch, tmp_path, "Truck", "include", FR_TITLE)
+        assert v.status != "skipped"
+
+    async def test_include_filter_matching_neither_skips(self, monkeypatch, tmp_path):
+        v = await self._scan(monkeypatch, tmp_path, "zzz", "include", FR_TITLE)
+        assert v.status == "skipped"
+
+    async def test_exclude_filter_in_original_language_still_excludes(self, monkeypatch, tmp_path):
+        v = await self._scan(monkeypatch, tmp_path, "abandonné", "exclude", FR_TITLE)
+        assert v.status == "skipped"
+
+    async def test_shorts_tag_in_original_title_flags_short(self, monkeypatch, tmp_path):
+        v = await self._scan(monkeypatch, tmp_path, None, "include", FR_TITLE + " #shorts")
+        assert v.title == EN_TITLE and v.is_short and v.episode == 0
+
+
 class TestSettingValidation:
     @pytest.mark.parametrize("value, stored", [("en", "en"), (" pt-BR ", "pt-BR"), ("", ""), ("zh-Hant", "zh-Hant")])
     def test_accepts_language_codes(self, value, stored):
