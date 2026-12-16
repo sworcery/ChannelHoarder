@@ -217,9 +217,22 @@ def _import_retention_days(raw):
     return val if 1 <= val <= 36500 else None
 
 
+def _backup_is_pre_2_0(data: dict) -> bool:
+    """Backups carry "version": "1" in every release, so the app version that wrote
+    them is the only marker. Backups from before it was recorded (all 1.9.x, and
+    2.0.0-2.0.3) have none and count as old; an unreadable value counts as old too."""
+    raw = data.get("app_version")
+    try:
+        return int(str(raw).split(".")[0]) < 2
+    except ValueError:
+        return True
+
+
 @router.get("/export")
 async def export_config(db: AsyncSession = Depends(get_db)):
     """Export all settings and channels as JSON for backup."""
+    from app.config import settings as app_config
+
     # Settings
     result = await db.execute(
         select(AppSetting).where(~AppSetting.key.like(DATE_LOOKUP_KEY_PREFIX + "%"))
@@ -271,6 +284,7 @@ async def export_config(db: AsyncSession = Depends(get_db)):
 
     return {
         "version": "1",
+        "app_version": app_config.APP_VERSION,
         "settings": settings_dict,
         "channels": channels_list,
     }
@@ -326,6 +340,21 @@ async def import_config(db: AsyncSession = Depends(get_db), file: UploadFile = F
             for k in hours:
                 typed_settings.pop(k)
                 skipped_settings.append({"key": k, "reason": str(e.detail)})
+
+    # A backup from before 2.0 holds the old Settings page's defaults for the keys
+    # that used to come from the environment. Restoring them would override the
+    # container's env vars, so (as in migrate_env_overrides) the env value wins.
+    if _backup_is_pre_2_0(data):
+        from app.services.settings_service import coerce, env_override_value
+        for key in list(typed_settings):
+            env_value = env_override_value(key)
+            if env_value is None or coerce(typed_settings[key], env_value) == env_value:
+                continue
+            typed_settings.pop(key)
+            skipped_settings.append({
+                "key": key,
+                "reason": "backup is from before 2.0; the container's environment value is used",
+            })
 
     from app.config import settings as app_config
     from app.utils.file_utils import validate_download_path

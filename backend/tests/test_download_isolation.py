@@ -52,10 +52,11 @@ class TestTempDirDownloadOpts:
         YtdlpService().download_video("https://example.com/v", "/downloads/Chan/Season 2024/S2024E001 - T", **kwargs)
         return captured
 
-    def test_temp_dir_roots_outtmpl_and_paths(self, monkeypatch):
+    def test_temp_dir_roots_outtmpl_without_paths(self, monkeypatch):
+        # An absolute outtmpl already places every file (and .part/fragments, which
+        # yt-dlp writes next to it); "paths" would only make yt-dlp warn.
         opts = self._capture_opts(monkeypatch, temp_dir="/downloads/.channelhoarder-tmp/abc123")
-        assert opts["paths"] == {"home": "/downloads/.channelhoarder-tmp/abc123",
-                                 "temp": "/downloads/.channelhoarder-tmp/abc123"}
+        assert "paths" not in opts
         assert opts["outtmpl"] == "/downloads/.channelhoarder-tmp/abc123/S2024E001 - T.%(ext)s"
 
     def test_without_temp_dir_behavior_unchanged(self, monkeypatch):
