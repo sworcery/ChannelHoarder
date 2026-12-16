@@ -1417,15 +1417,17 @@ async def download_video_subtitles(
     video_url = video.source_url or build_video_url(platform, video.video_id)
     output_base = os.path.splitext(video.file_path)[0]
 
-    from app.services.ytdlp_service import YtdlpService
+    from app.services.ytdlp_service import SUBTITLES_DOWNLOADED, SUBTITLES_UNAVAILABLE, YtdlpService
     ytdlp = YtdlpService()
-    success = await asyncio.to_thread(
+    outcome = await asyncio.to_thread(
         ytdlp.download_subtitles_only, video_url, output_base, platform
     )
 
-    if success:
+    if outcome == SUBTITLES_DOWNLOADED:
         return {"message": f"Subtitles downloaded for '{video.title}'", "downloaded": True}
-    return {"message": f"No subtitles available for '{video.title}'", "downloaded": False}
+    if outcome == SUBTITLES_UNAVAILABLE:
+        return {"message": f"No English subtitles available for '{video.title}'", "downloaded": False}
+    return {"message": f"Subtitle download failed for '{video.title}'; try again later", "downloaded": False}
 
 
 def _has_subtitles(file_path: str) -> bool:
@@ -1440,6 +1442,7 @@ def _has_subtitles(file_path: str) -> bool:
 
 
 _subtitle_tasks: set[asyncio.Task] = set()  # kept so a running job isn't garbage-collected
+_SUBTITLE_MAX_CONSECUTIVE_FAILURES = 5  # a channel run stops after this many failed requests in a row
 
 
 async def _download_channel_subtitles_task(channel_id: int, channel_name: str):
@@ -1456,8 +1459,9 @@ async def _download_channel_subtitles(channel_id: int, channel_name: str):
     """Download subtitles for all completed videos in a channel."""
     from app.database import async_session
     from app.utils.platform_utils import build_video_url
-    from app.services.ytdlp_service import YtdlpService
+    from app.services.ytdlp_service import SUBTITLES_DOWNLOADED, SUBTITLES_UNAVAILABLE, YtdlpService
     from app.services.notification_service import NotificationService
+    from app.utils.rate_limiter import wait_for_rate_limit
 
     # Short-lived session: just snapshot the data we need
     async with async_session() as db:
@@ -1478,7 +1482,11 @@ async def _download_channel_subtitles(channel_id: int, channel_name: str):
     ytdlp = YtdlpService()
     downloaded = 0
     skipped = 0
+    unavailable = 0
     failed = 0
+    consecutive_failed = 0
+    stopped_early = False
+    last_cause = None
 
     for vid_id, file_path, source_url in video_rows:
         if not file_path or not os.path.exists(file_path) or _has_subtitles(file_path):
@@ -1488,20 +1496,45 @@ async def _download_channel_subtitles(channel_id: int, channel_name: str):
         video_url = source_url or build_video_url(platform, vid_id)
         output_base = os.path.splitext(file_path)[0]
 
-        success = await asyncio.to_thread(
+        # Space the requests like downloads: YouTube rate-limits subtitle
+        # requests (HTTP 429) quickly when they come back to back.
+        await wait_for_rate_limit()
+        outcome = await asyncio.to_thread(
             ytdlp.download_subtitles_only, video_url, output_base, platform
         )
-        if success:
+        if outcome == SUBTITLES_DOWNLOADED:
             downloaded += 1
+            consecutive_failed = 0
+        elif outcome == SUBTITLES_UNAVAILABLE:
+            unavailable += 1
+            consecutive_failed = 0
         else:
             failed += 1
+            consecutive_failed += 1
+            last_cause = getattr(outcome, "cause", None) or last_cause
+            if consecutive_failed >= _SUBTITLE_MAX_CONSECUTIVE_FAILURES:
+                stopped_early = True
+                break
 
+    message = (
+        f"Subtitles for '{channel_name}': {downloaded} downloaded, {skipped} skipped, "
+        f"{unavailable} without English subtitles, {failed} failed"
+    )
+    if stopped_early:
+        message = (
+            f"Stopped early. YouTube is refusing subtitle requests "
+            f"({_SUBTITLE_MAX_CONSECUTIVE_FAILURES} failed in a row); try again later. "
+            f"So far for '{channel_name}': {downloaded} downloaded, {skipped} skipped, "
+            f"{unavailable} without English subtitles, {failed} failed"
+        )
     await NotificationService.broadcast("subtitles_complete", {
         "channel_name": channel_name,
-        "message": f"Subtitles for '{channel_name}': {downloaded} downloaded, {skipped} skipped, {failed} failed",
+        "message": message,
     })
-    logger.info("Subtitle download complete for '%s': %d downloaded, %d skipped, %d failed",
-                 channel_name, downloaded, skipped, failed)
+    logger.info("Subtitle download %s for '%s': %d downloaded, %d skipped, %d unavailable, %d failed%s",
+                "stopped early" if stopped_early else "complete", channel_name,
+                downloaded, skipped, unavailable, failed,
+                f" (last cause: {last_cause})" if stopped_early and last_cause else "")
 
 
 class MoveFilesRequest(BaseModel):

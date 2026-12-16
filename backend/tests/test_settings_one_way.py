@@ -327,7 +327,10 @@ async def test_log_level_applied_after_put_and_after_import():
         await settings_router.update_setting("log_level", "error", db)
     assert root.level == logging.ERROR
     async with maker() as db:
-        await settings_router.import_config(db, _upload({"settings": {"log_level": "warning"}}))
+        # A current backup (it records its version): a pre-2.0 one would keep a set
+        # LOG_LEVEL env var's value instead, and the Docker image always sets it.
+        await settings_router.import_config(
+            db, _upload({"app_version": "2.0.4", "settings": {"log_level": "warning"}}))
     assert root.level == logging.WARNING
 
 
