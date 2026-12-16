@@ -1442,6 +1442,7 @@ def _has_subtitles(file_path: str) -> bool:
 
 
 _subtitle_tasks: set[asyncio.Task] = set()  # kept so a running job isn't garbage-collected
+_SUBTITLE_MAX_CONSECUTIVE_FAILURES = 5  # a channel run stops after this many failed requests in a row
 
 
 async def _download_channel_subtitles_task(channel_id: int, channel_name: str):
@@ -1483,6 +1484,9 @@ async def _download_channel_subtitles(channel_id: int, channel_name: str):
     skipped = 0
     unavailable = 0
     failed = 0
+    consecutive_failed = 0
+    stopped_early = False
+    last_cause = None
 
     for vid_id, file_path, source_url in video_rows:
         if not file_path or not os.path.exists(file_path) or _has_subtitles(file_path):
@@ -1500,20 +1504,37 @@ async def _download_channel_subtitles(channel_id: int, channel_name: str):
         )
         if outcome == SUBTITLES_DOWNLOADED:
             downloaded += 1
+            consecutive_failed = 0
         elif outcome == SUBTITLES_UNAVAILABLE:
             unavailable += 1
+            consecutive_failed = 0
         else:
             failed += 1
+            consecutive_failed += 1
+            last_cause = getattr(outcome, "cause", None) or last_cause
+            if consecutive_failed >= _SUBTITLE_MAX_CONSECUTIVE_FAILURES:
+                stopped_early = True
+                break
 
+    message = (
+        f"Subtitles for '{channel_name}': {downloaded} downloaded, {skipped} skipped, "
+        f"{unavailable} without English subtitles, {failed} failed"
+    )
+    if stopped_early:
+        message = (
+            f"Stopped early. YouTube is refusing subtitle requests "
+            f"({_SUBTITLE_MAX_CONSECUTIVE_FAILURES} failed in a row); try again later. "
+            f"So far for '{channel_name}': {downloaded} downloaded, {skipped} skipped, "
+            f"{unavailable} without English subtitles, {failed} failed"
+        )
     await NotificationService.broadcast("subtitles_complete", {
         "channel_name": channel_name,
-        "message": (
-            f"Subtitles for '{channel_name}': {downloaded} downloaded, {skipped} skipped, "
-            f"{unavailable} without English subtitles, {failed} failed"
-        ),
+        "message": message,
     })
-    logger.info("Subtitle download complete for '%s': %d downloaded, %d skipped, %d unavailable, %d failed",
-                 channel_name, downloaded, skipped, unavailable, failed)
+    logger.info("Subtitle download %s for '%s': %d downloaded, %d skipped, %d unavailable, %d failed%s",
+                "stopped early" if stopped_early else "complete", channel_name,
+                downloaded, skipped, unavailable, failed,
+                f" (last cause: {last_cause})" if stopped_early and last_cause else "")
 
 
 class MoveFilesRequest(BaseModel):

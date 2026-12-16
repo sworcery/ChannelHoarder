@@ -170,7 +170,7 @@ class TestSubtitleFailureIsNotFatal:
         ydl = self._ydl(tmp_path)
 
         def answer_429(*a, **kw):
-            raise yt_dlp.utils.DownloadError("HTTP Error 429: Too Many Requests")
+            raise yt_dlp.utils.DownloadError("HTTP Error 429: Too Many Requests", (None, None, None))
 
         monkeypatch.setattr(ydl, "dl", answer_429)
         info = self._info()
@@ -195,7 +195,7 @@ class TestSubtitleFailureIsNotFatal:
                                 "outtmpl": str(tmp_path / "v.%(ext)s")})
 
         def answer_429(*a, **kw):
-            raise yt_dlp.utils.DownloadError("HTTP Error 429: Too Many Requests")
+            raise yt_dlp.utils.DownloadError("HTTP Error 429: Too Many Requests", (None, None, None))
 
         monkeypatch.setattr(ydl, "dl", answer_429)
         with pytest.raises(yt_dlp.utils.DownloadError, match="Unable to download video subtitles"):
@@ -218,3 +218,162 @@ class TestSubtitleFailureIsNotFatal:
 
         monkeypatch.setattr(ys.yt_dlp, "YoutubeDL", _FakeYDL)
         assert YtdlpService().download_subtitles_only("https://youtu.be/x", str(tmp_path / "v")) == SUBTITLES_FAILED
+
+
+class _RecordingYDL:
+    """Stands in for yt_dlp.YoutubeDL: records which class was built."""
+    built = []
+
+    def __init__(self, opts):
+        self.params = opts
+        type(self).built.append(type(self))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def extract_info(self, url, download=True):
+        return {}
+
+
+class TestOverridesAreRobust:
+    def test_extra_arguments_pass_through(self, monkeypatch):
+        seen = {}
+
+        class FutureYDL(_RecordingYDL):
+            def process_subtitles(self, video_id, normal, auto, new_flag=None):
+                seen["process"] = (video_id, new_flag, self.params["subtitleslangs"])
+                return "p"
+
+            def _write_subtitles(self, info_dict, filename, new_flag=None):
+                seen["write"] = (filename, new_flag)
+                return "w"
+
+        monkeypatch.setattr(ys.yt_dlp, "YoutubeDL", FutureYDL)
+        ydl = _english_subtitles_ydl({"writesubtitles": True, "writeautomaticsub": True})
+        assert ydl.process_subtitles("vid", None, _tracks("en-US"), new_flag=1) == "p"
+        assert seen["process"] == ("vid", 1, ["en\\-US"])
+        assert ydl._write_subtitles({}, "f.mp4", new_flag=2) == "w"
+        assert seen["write"] == ("f.mp4", 2)
+
+    def test_missing_methods_fall_back_to_plain_class(self, monkeypatch, caplog):
+        class FutureYDL(_RecordingYDL):
+            pass
+
+        monkeypatch.setattr(ys.yt_dlp, "YoutubeDL", FutureYDL)
+        ys._warned.clear()
+        with caplog.at_level("WARNING"):
+            ydl = _english_subtitles_ydl({})
+        assert type(ydl) is FutureYDL
+        assert len([r for r in caplog.records if "yt-dlp has no" in r.message]) == 2
+
+    def test_subtitles_off_uses_plain_class(self, monkeypatch, tmp_path):
+        class PlainYDL(_RecordingYDL):
+            built = []
+
+            def process_subtitles(self, *a, **kw):
+                return None
+
+            def _write_subtitles(self, *a, **kw):
+                return []
+
+        monkeypatch.setattr(ys.yt_dlp, "YoutubeDL", PlainYDL)
+        service = YtdlpService()
+        service.download_video("https://youtu.be/x", str(tmp_path / "v"), subtitles_enabled=False)
+        assert PlainYDL.built == [PlainYDL]
+        service.download_video("https://youtu.be/x", str(tmp_path / "v"), subtitles_enabled=True)
+        assert PlainYDL.built[-1] is not PlainYDL and issubclass(PlainYDL.built[-1], PlainYDL)
+
+
+class TestFailureCauseIsReported:
+    def test_429_named_in_result_and_log(self, monkeypatch, tmp_path, caplog):
+        message = "Unable to download video subtitles for 'en-US': HTTP Error 429: Too Many Requests"
+
+        class FakeYDL(_RecordingYDL):
+            def extract_info(self, url, download=True):
+                self.params["logger"].warning(message)
+                return {"requested_subtitles": {"en-US": {"ext": "vtt"}}}
+
+        monkeypatch.setattr(ys.yt_dlp, "YoutubeDL", FakeYDL)
+        with caplog.at_level("WARNING"):
+            result = YtdlpService().download_subtitles_only("https://youtu.be/x", str(tmp_path / "v"))
+        assert result == SUBTITLES_FAILED
+        assert "HTTP Error 429: Too Many Requests" in result.cause
+        assert any("wrote no file" in r.message and "HTTP Error 429" in r.message for r in caplog.records)
+
+
+class TestChannelRunStopsAfterRepeatedFailures:
+    @pytest.fixture
+    async def run(self, monkeypatch, tmp_path):
+        from datetime import date
+
+        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+        from sqlalchemy.pool import StaticPool
+
+        import app.database as database
+        import app.routers.channels as channels_router
+        import app.utils.rate_limiter as rate_limiter
+        from app.database import Base
+        from app.models import Channel, Video
+        from app.services.notification_service import NotificationService
+
+        eng = create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=StaticPool,
+                                  connect_args={"check_same_thread": False})
+        async with eng.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        maker = async_sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
+        monkeypatch.setattr(database, "async_session", maker)
+
+        async def no_wait():
+            return None
+
+        monkeypatch.setattr(rate_limiter, "wait_for_rate_limit", no_wait)
+        events = []
+
+        async def fake_broadcast(event, payload):
+            events.append((event, payload))
+
+        monkeypatch.setattr(NotificationService, "broadcast", staticmethod(fake_broadcast))
+
+        async def go(outcomes):
+            async with maker() as db:
+                ch = Channel(channel_id="c", channel_name="Chan", channel_url="u", platform="youtube")
+                db.add(ch)
+                await db.commit()
+                for i in range(len(outcomes)):
+                    path = tmp_path / f"v{i}.mp4"
+                    path.write_text("x")
+                    db.add(Video(channel_id=ch.id, video_id=f"v{i}", title=f"v{i}", status="completed",
+                                 file_path=str(path), season=1, episode=i + 1,
+                                 upload_date=date(2025, 1, i + 1)))
+                await db.commit()
+                cid = ch.id
+            calls = []
+            queue = list(outcomes)
+
+            def fake_download(self, url, base, platform):
+                calls.append(url)
+                return ys.SubtitleOutcome(queue.pop(0), "HTTP Error 429")
+
+            monkeypatch.setattr(YtdlpService, "download_subtitles_only", fake_download)
+            await channels_router._download_channel_subtitles(cid, "Chan")
+            return calls, events
+
+        yield go
+        await eng.dispose()
+
+    async def test_stops_after_five_in_a_row(self, run):
+        calls, events = await run([SUBTITLES_FAILED] * 8)
+        assert len(calls) == 5
+        message = events[-1][1]["message"]
+        assert "Stopped early" in message and "try again later" in message
+        assert "5 failed" in message and "0 downloaded" in message
+
+    async def test_scattered_failures_do_not_stop(self, run):
+        pattern = [SUBTITLES_FAILED] * 4 + [SUBTITLES_DOWNLOADED] + [SUBTITLES_FAILED] * 4 + [SUBTITLES_UNAVAILABLE]
+        calls, events = await run(pattern)
+        assert len(calls) == 10
+        message = events[-1][1]["message"]
+        assert "Stopped early" not in message and "8 failed" in message and "1 downloaded" in message
