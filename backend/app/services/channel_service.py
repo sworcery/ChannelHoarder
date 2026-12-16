@@ -106,6 +106,7 @@ from app.services.channel_activity import (  # noqa: E402
     is_scan_blocked as _is_scan_blocked,
     moving_channels as _moving_channels,
     scanning_channels as _scanning_channels,
+    subtitle_channels,
     working_channels as _working_channels,
 )
 
@@ -1183,8 +1184,15 @@ class ChannelService:
             if dates_corrected > 0:
                 logger.info("Corrected %d fallback upload dates for %s", dates_corrected, channel.channel_name)
 
+        # A subtitles job writes .srt/.vtt files beside the videos; renaming or renumbering
+        # now would leave them under old names. The next scan does it.
+        subtitles_running = channel.id in subtitle_channels
+        if subtitles_running:
+            logger.info("Subtitles are being downloaded for %s; skipping renumber and rename "
+                        "this scan", channel.channel_name)
+
         # Phase C: Renumber episodes if Phase A reclassified anything or dates were corrected
-        if reclassified_count > 0 or dates_corrected > 0:
+        if not subtitles_running and (reclassified_count > 0 or dates_corrected > 0):
             from app.utils.renumber import renumber_channel_episodes
             result = await self.db.execute(
                 select(Video)
@@ -1212,7 +1220,7 @@ class ChannelService:
             .where(Video.episode == 0)
             .order_by(Video.upload_date.asc(), Video.id.asc())
         )
-        leftovers = result.scalars().all()
+        leftovers = [] if subtitles_running else result.scalars().all()
         if leftovers:
             from app.utils.renumber import assign_next_episode
             for video in leftovers:
@@ -1227,9 +1235,10 @@ class ChannelService:
             logger.info("Auto-imported %d existing files for %s", imported, channel.channel_name)
 
         # Rename any completed videos whose file paths don't match current naming template
-        renamed = await self._rename_existing_files(channel)
-        if renamed > 0:
-            logger.info("Renamed %d files for %s to match naming template", renamed, channel.channel_name)
+        if not subtitles_running:
+            renamed = await self._rename_existing_files(channel)
+            if renamed > 0:
+                logger.info("Renamed %d files for %s to match naming template", renamed, channel.channel_name)
 
         return new_count
 

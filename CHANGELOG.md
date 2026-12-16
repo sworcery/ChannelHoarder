@@ -5,13 +5,24 @@ All notable changes to ChannelHoarder will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.0.4] - unreleased
+## [2.0.5] - unreleased
 
 ### Fixed
 - English subtitles are found when YouTube labels them `en-US`, `en-GB` or another regional code instead of plain `en` (#58). Before, those videos got no subtitles at all. ChannelHoarder still fetches one English track per video and saves it as `.en.vtt`, so existing files, moves and media servers are unaffected.
 - "Download Missing Subtitles" reports what happened: videos without English subtitles and failed requests (such as YouTube's "Too Many Requests") are counted separately, instead of every video counting as downloaded.
 - A video no longer fails to download because its subtitles couldn't be fetched. YouTube often answers subtitle requests with "Too Many Requests" (HTTP 429) while videos still download fine; with subtitles turned on, that used to fail the whole video and retry it over and over. Now the video is saved, the log says its subtitles are missing, and "Download Missing Subtitles" can fetch them later.
 - "Download Missing Subtitles" waits between videos using the download delay from Settings > Anti-Detection, so a large channel no longer sets off YouTube's subtitle rate limit.
+
+## [2.0.4] - 2026-12-06
+
+### Security
+- Updated curl_cffi (used to reach Rumble, Odysee and other sites) to 0.17, which fixes advisory PYSEC-2026-2431. It was held back because older yt-dlp versions broke with newer curl_cffi; yt-dlp 2026.12.06 supports it, and ChannelHoarder now requires that version.
+
+### Fixed
+- A finished download never overwrites another video's file. With a custom naming template that leaves out the video ID, two videos can end up with the same name; the second now gets " (2)" instead of replacing the first, and the log says why. Re-downloads and quality upgrades still replace the video's own file.
+- A scan no longer renames or renumbers a channel's files while "Download subtitles" is running for it, which could leave subtitle files under old names. The next scan does it.
+- Restoring a backup made before 2.0 no longer brings back old Max Retries, User-Agent Rotation or Log Level values over your container's settings. Backups now record which version made them.
+- Downloads that use a separate temp folder no longer log a yt-dlp warning about `--paths` every time.
 
 ## [2.0.3] - 2026-11-29
 

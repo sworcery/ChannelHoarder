@@ -873,7 +873,6 @@ class YtdlpService:
         postprocessors = self._build_postprocessors(chapters_enabled, sponsorblock_mode, platform)
         if temp_dir:
             outtmpl = str(Path(temp_dir) / Path(output_path).name) + ".%(ext)s"
-            opts["paths"] = {"home": temp_dir, "temp": temp_dir}
         else:
             outtmpl = output_path + ".%(ext)s"
         opts.update({

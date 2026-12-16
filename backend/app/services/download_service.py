@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import shutil
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -58,14 +59,99 @@ def create_attempt_dir(temp_dir: str) -> None:
         raise
 
 
-def move_finished_files(temp_dir: str, final_parent: str) -> None:
+# Held while a finished download picks its final name and moves into place, so two
+# downloads finishing together can't both claim the same free name.
+_move_lock = threading.Lock()
+
+
+def _same_file(a: str, b: str) -> bool:
+    if os.path.abspath(a) == os.path.abspath(b):
+        return True
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+_VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v")
+
+
+def _info_json_id(video_path: str) -> str | None:
+    """The "id" in the .info.json beside a video file, or None when absent/unreadable."""
+    try:
+        with open(os.path.splitext(video_path)[0] + ".info.json", "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        value = data.get("id") if isinstance(data, dict) else None
+        return str(value) if value is not None else None
+    except (OSError, ValueError):
+        return None
+
+
+def move_finished_files(
+    temp_dir: str, final_parent: str, base: str | None = None, own_path: str | None = None,
+    video_id: str | None = None, tracked_paths: frozenset[str] | set[str] = frozenset(),
+) -> str | None:
     """Move finished files into place. Blocking; call via asyncio.to_thread.
 
     Falls back to copy-to-sibling then rename when a plain rename fails (cross-drive),
     so a half-copied file is never visible at the final path.
+
+    With `base` (the file name stem every output of this download starts with), an
+    existing video file at the target that is not `own_path` (this video's recorded
+    file) is never overwritten: the files get " (2)", " (3)" ... after the stem
+    instead. A file also counts as this video's own when no Video row records it
+    (`tracked_paths`, absolute paths) and its .info.json "id" equals `video_id`: a
+    leftover from a delete that kept the files. Any video extension at the stem counts
+    as taken. Returns the stem actually used (None when `base` is not given).
     """
+    def is_own(path: str) -> bool:
+        if own_path and _same_file(path, own_path):
+            return True
+        if video_id and os.path.abspath(path) not in tracked_paths:
+            return _info_json_id(path) == str(video_id)
+        return False
+
+    def usable(stem: str) -> bool:
+        for ext in _VIDEO_EXTS:
+            p = os.path.join(final_parent, stem + ext)
+            if os.path.lexists(p) and not is_own(p):
+                return False
+        return True
+
+    with _move_lock:
+        new_base = base
+        if base is not None:
+            names = os.listdir(temp_dir)
+            primary = base + ".mp4" if base + ".mp4" in names else next(
+                (n for n in names if n.startswith(base) and n.endswith(".mp4")), None
+            )
+            if primary is not None:
+                target = os.path.join(final_parent, primary)
+                tail = primary[len(base):-len(".mp4")]
+                if not usable(base + tail):
+                    n = 2
+                    while not usable(f"{base} ({n})" + tail):
+                        n += 1
+                    new_base = f"{base} ({n})"
+                    chosen = os.path.join(final_parent, new_base + primary[len(base):])
+                    if os.path.lexists(chosen) and is_own(chosen):
+                        # A re-download of a video already saved under " (n)": not news.
+                        logger.info("%s keeps its earlier name %s", target, chosen)
+                    else:
+                        logger.warning(
+                            "%s already exists and is not this video's file; saved as %s instead. "
+                            "Two videos map to the same name - a custom naming template without "
+                            "the video id is the likely cause.",
+                            target, chosen,
+                        )
+        _move_files(temp_dir, final_parent, base, new_base)
+        return new_base
+
+
+def _move_files(temp_dir: str, final_parent: str, base: str | None, new_base: str | None) -> None:
     for f in os.listdir(temp_dir):
-        src, dst = os.path.join(temp_dir, f), os.path.join(final_parent, f)
+        out = new_base + f[len(base):] if base and new_base != base and f.startswith(base) else f
+        src, dst = os.path.join(temp_dir, f), os.path.join(final_parent, out)
         try:
             os.replace(src, dst)
             continue
@@ -571,7 +657,27 @@ class DownloadService:
                 )
             # A cross-drive move copies the whole file, so keep it off the event loop.
             try:
-                await asyncio.to_thread(move_finished_files, temp_dir, final_parent)
+                # The file this video already records may be replaced (re-download,
+                # upgrade); any other file at the target is kept and the new one is
+                # saved under a free " (2)" name.
+                async with async_session() as own_db:
+                    own_video = await own_db.get(Video, video_id)
+                    own_path = own_video.file_path if own_video else None
+                    # Every file any video records in this folder (any channel): a
+                    # file no row records may be an untracked copy of this video.
+                    tracked = {
+                        os.path.abspath(p) for p in (await own_db.scalars(
+                            select(Video.file_path).where(
+                                Video.file_path.like(final_parent.rstrip("/\\") + "%")
+                            )
+                        )).all() if p
+                    }
+                chosen_base = await asyncio.to_thread(
+                    move_finished_files, temp_dir, final_parent, expected_base, own_path,
+                    vdata.video_id, tracked,
+                )
+                if chosen_base:
+                    output_path = os.path.join(final_parent, chosen_base)
             except Exception:
                 # yt-dlp has finished, so nothing still writes here. Drop the finished
                 # copy now: with TEMP_DIR on another drive, failed moves (destination

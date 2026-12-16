@@ -163,6 +163,25 @@ async def read_scan_window(db: AsyncSession) -> tuple[int | None, int | None]:
     return usable_window(v["scan_window_start_hour"], v["scan_window_end_hour"])
 
 
+def env_override_value(key: str):
+    """The environment value for a setting that used to come from the environment
+    (see _ENV_OVERRIDES), typed like the setting. None when the env var isn't set
+    or can't be read, or the key never came from the environment."""
+    for env_name, env_key in _ENV_OVERRIDES.items():
+        if env_key != key or env_name not in os.environ:
+            continue
+        raw_env = os.environ[env_name].strip()
+        try:
+            if key == "max_retries":
+                return _env_max_retries(raw_env)
+            if key == "user_agent_rotation":
+                return raw_env.lower() not in _FALSE_WORDS
+            return _env_log_level(raw_env)
+        except ValueError:
+            return None
+    return None
+
+
 async def migrate_env_overrides(db: AsyncSession) -> None:
     """One-time upgrade step. Until 1.9.50 MAX_RETRIES, USER_AGENT_ROTATION and
     LOG_LEVEL came from the environment while the settings page saved its own
@@ -174,20 +193,11 @@ async def migrate_env_overrides(db: AsyncSession) -> None:
     if await db.get(AppSetting, MIGRATION_KEY) is not None:
         return
     for env_name, key in _ENV_OVERRIDES.items():
-        if env_name not in os.environ:
-            continue
         row = await db.get(AppSetting, key)
         if row is None:
             continue
-        raw_env = os.environ[env_name].strip()
-        try:
-            if key == "max_retries":
-                env_value = _env_max_retries(raw_env)
-            elif key == "user_agent_rotation":
-                env_value = raw_env.lower() not in _FALSE_WORDS
-            else:
-                env_value = _env_log_level(raw_env)
-        except ValueError:
+        env_value = env_override_value(key)
+        if env_value is None:
             continue
         if coerce(decode_value(row.value), env_value) == env_value:
             continue
