@@ -71,6 +71,7 @@ _DEFAULTS = {
     "subtitles_enabled": lambda: False,
     "chapters_enabled": lambda: False,
     "sponsorblock_mode": lambda: "off",
+    "metadata_language": lambda: "",
     "discord_webhook_url": lambda: None,
     "set_permissions": lambda: False,
     "chmod_folder": lambda: None,

@@ -40,6 +40,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { label: "Subtitles / Captions", keywords: "subtitles captions cc english", tab: "media", anchorId: "subtitles" },
   { label: "Chapters", keywords: "chapter markers embed", tab: "media", anchorId: "chapters" },
   { label: "SponsorBlock", keywords: "sponsor skip segments ads", tab: "media", anchorId: "sponsorblock" },
+  { label: "Metadata Language", keywords: "language translation translated titles descriptions localized", tab: "media", anchorId: "metadata-language" },
   { label: "File Permissions", keywords: "chmod chown group PUID permissions", tab: "media", anchorId: "file-permissions" },
   { label: "Max Video Duration Filter", keywords: "long videos review hours skip", tab: "media", anchorId: "max-duration" },
 

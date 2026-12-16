@@ -11,6 +11,16 @@ logger = logging.getLogger(__name__)
 YOUTUBE_API_BASE = "https://www.googleapis.com/youtube/v3"
 
 
+def describe_error(e: BaseException) -> str:
+    """Short, key-free description of a request failure for logs and messages.
+
+    httpx error messages include the full request URL, which carries `key=...`,
+    so never log str(e) for a failed API call.
+    """
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    return f"{type(e).__name__} (HTTP {status})" if status else type(e).__name__
+
+
 class YouTubeAPIService:
     """YouTube Data API v3 client for reliable channel/video discovery."""
 
@@ -125,7 +135,7 @@ class YouTubeAPIService:
                     iso_duration = item.get("contentDetails", {}).get("duration", "")
                     durations[vid_id] = self._parse_iso8601_duration(iso_duration)
             except Exception as e:
-                logger.warning("Failed to batch-fetch durations: %s", e)
+                logger.warning("Failed to batch-fetch durations: %s", describe_error(e))
                 break
 
         return durations
@@ -171,10 +181,53 @@ class YouTubeAPIService:
                     else:
                         dates[vid_id] = None
             except Exception as e:
-                logger.warning("Failed to batch-fetch video dates: %s", e)
+                logger.warning("Failed to batch-fetch video dates: %s", describe_error(e))
                 break
 
         return dates
+
+    async def get_localized_text(self, video_ids: list[str], lang: str) -> dict[str, dict[str, str | None]]:
+        """Batch-fetch each video's title and description in `lang`.
+
+        Channels can translate their titles and descriptions; YouTube shows a viewer
+        the version in their language. With `hl`, videos.list returns that version
+        in snippet.localized, or the default-language text when there is no
+        translation. Returns {video_id: {"title": ..., "description": ...}}, only
+        for videos whose text differs from the default. One quota unit per 50 videos.
+        """
+        if not self.api_key or not video_ids or not lang:
+            return {}
+
+        localized: dict[str, dict[str, str | None]] = {}
+        for i in range(0, len(video_ids), 50):
+            batch = video_ids[i:i + 50]
+            params = {
+                "part": "snippet",
+                "id": ",".join(batch),
+                "hl": lang,
+                "key": self.api_key,
+            }
+            try:
+                async with httpx.AsyncClient(timeout=30) as client:
+                    resp = await client.get(f"{YOUTUBE_API_BASE}/videos", params=params)
+                    resp.raise_for_status()
+                    data = resp.json()
+            except Exception as e:
+                logger.warning("Failed to fetch %s titles: %s", lang, describe_error(e))
+                break
+
+            for item in data.get("items", []):
+                snippet = item.get("snippet", {})
+                text = snippet.get("localized") or {}
+                title = text.get("title")
+                description = text.get("description")
+                if not title:
+                    continue
+                if title == snippet.get("title") and description == snippet.get("description"):
+                    continue
+                localized[item.get("id", "")] = {"title": title, "description": description}
+
+        return localized
 
     async def validate_api_key(self) -> tuple[bool, str]:
         """Check if the API key is valid. Returns (success, message)."""
@@ -191,8 +244,8 @@ class YouTubeAPIService:
                 logger.warning("YouTube API key validation failed (%d): %s", resp.status_code, error_msg)
                 return False, f"YouTube API returned {resp.status_code}: {error_msg}"
         except Exception as e:
-            logger.warning("YouTube API key validation error: %s", e)
-            return False, f"Connection error: {e}"
+            logger.warning("YouTube API key validation error: %s", describe_error(e))
+            return False, f"Connection error: {describe_error(e)}"
 
     async def get_channel_thumbnail(self, channel_id: str) -> str | None:
         """Fetch the channel avatar/thumbnail URL via the Data API."""
@@ -217,7 +270,7 @@ class YouTubeAPIService:
             thumbnails = items[0].get("snippet", {}).get("thumbnails", {})
             return self._best_thumbnail(thumbnails)
         except Exception as e:
-            logger.warning("Failed to fetch channel thumbnail for %s: %s", channel_id, e)
+            logger.warning("Failed to fetch channel thumbnail for %s: %s", channel_id, describe_error(e))
             return None
 
     @staticmethod

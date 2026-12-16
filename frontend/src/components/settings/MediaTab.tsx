@@ -18,6 +18,7 @@ const fromServer = (s: ServerSettings) => ({
   subtitlesEnabled: asBool(s.subtitles_enabled, false),
   chaptersEnabled: asBool(s.chapters_enabled, false),
   sponsorblockMode: s.sponsorblock_mode != null ? String(s.sponsorblock_mode) : "off",
+  metadataLanguage: s.metadata_language ? String(s.metadata_language) : "",
   setPermissions: asBool(s.set_permissions, false),
   chmodFolder: s.chmod_folder ? String(s.chmod_folder) : "755",
   chmodFile: s.chmod_file ? String(s.chmod_file) : "644",
@@ -40,6 +41,7 @@ export default function MediaTab() {
         subtitles_enabled: values.subtitlesEnabled,
         chapters_enabled: values.chaptersEnabled,
         sponsorblock_mode: values.sponsorblockMode,
+        metadata_language: values.metadataLanguage.trim(),
         set_permissions: values.setPermissions,
         chmod_folder: values.chmodFolder,
         chmod_file: values.chmodFile,
@@ -198,6 +200,36 @@ export default function MediaTab() {
             ? "Segments are added as skippable chapters; the video is left intact."
             : "SponsorBlock is disabled."}
         </p>
+      </Card>
+
+      <Card
+        title="Metadata Language"
+        as="h2"
+        className="space-y-3"
+        id="metadata-language"
+        help={<HelpIcon text="Uses a channel's own translated titles and descriptions, as YouTube shows them to a viewer in this language. YouTube only." anchor="episode-management" />}
+      >
+        <p className="text-sm text-muted-foreground">
+          Some channels translate their video titles and descriptions. Enter a language code (such as en, fr or pt-BR)
+          to save new videos with the translation in that language, when the channel provides one. Leave empty to keep
+          each video's original language.
+        </p>
+        <Field
+          label="Language code"
+          hint={
+            values.metadataLanguage.trim()
+              ? "Applies to videos found by future scans. Needs a YouTube Data API key; existing files keep their names."
+              : "Off. Titles are saved in each video's original language."
+          }
+          className="max-w-xs"
+        >
+          <Input
+            type="text"
+            value={values.metadataLanguage}
+            onChange={(e) => set("metadataLanguage", e.target.value)}
+            placeholder="e.g. en"
+          />
+        </Field>
       </Card>
 
       <Card

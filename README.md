@@ -155,7 +155,7 @@ Open a channel to change how it downloads. The options apply to future scans and
 <details>
 <summary><b>Show details</b></summary>
 
-A channel's videos are listed as episodes. YouTube Shorts (on the Shorts tab, a `/shorts/` URL, 60 seconds or less, or tagged #short) and livestreams or premieres have their own sections and are skipped unless both Settings > Media Management and the channel allow them. A minimum duration skips shorter videos; the maximum duration in Settings flags longer ones for review. Subtitles, chapters and SponsorBlock are set under Settings > Media Management.
+A channel's videos are listed as episodes. YouTube Shorts (on the Shorts tab, a `/shorts/` URL, 60 seconds or less, or tagged #short) and livestreams or premieres have their own sections and are skipped unless both Settings > Media Management and the channel allow them. A minimum duration skips shorter videos; the maximum duration in Settings flags longer ones for review. Subtitles, chapters and SponsorBlock are set under Settings > Media Management. So is Metadata Language: when a channel translates its titles and descriptions, new videos can be saved with the translation in your language instead of the original (YouTube only, needs a YouTube Data API key).
 
 </details>
 
@@ -294,7 +294,7 @@ All settings are on the **Settings** page, in seven tabs. Type in the search box
 
 - **General** - Default quality, max concurrent downloads, max retries, log level, system info, the bundled yt-dlp version, config export/import
 - **Scanning** - How often each channel is scanned, RSS feed checks for new YouTube uploads, the scan window (limit scans to certain hours), the Scan Now cooldown, and a Scan All Channels Now button
-- **Media Management** - Output filename template with live preview (`{channel_name}`, `{season}`, `{episode}`, `{title}`, `{upload_date}`, `{video_id}`), Shorts and livestream opt-in, subtitles, chapters, SponsorBlock, file permissions, max video duration filter
+- **Media Management** - Output filename template with live preview (`{channel_name}`, `{season}`, `{episode}`, `{title}`, `{upload_date}`, `{video_id}`), Shorts and livestream opt-in, subtitles, chapters, SponsorBlock, metadata language (use a channel's translated titles), file permissions, max video duration filter
 - **Authentication** - PO token status, cookie upload/status, browser cookie sync (Tampermonkey), YouTube API key, player client strategy
 - **Anti-Detection** - Download delay range, random jitter, user-agent rotation, scan jitter
 - **Notifications** - Telegram, Pushover, and Discord configuration with test buttons, per-event toggles
